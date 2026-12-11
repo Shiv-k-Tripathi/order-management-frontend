@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import api from "@/src/lib/api";
 import type {
   Order,
@@ -182,157 +182,149 @@ export default function OrdersPage() {
     void loadProducts();
   }, [loadStores, loadProducts]);
 
+
+  // Keep the latest loadOrders function available to socket handlers.
+  const loadOrdersRef = useRef(loadOrders);
+
   useEffect(() => {
-    const handleConnect = () => {
-      console.log(
-        "Socket connected:",
-        socket.id
-      );
-    };
+    loadOrdersRef.current = loadOrders;
+  }, [loadOrders]);
 
-    const handleDisconnect = (
-      reason: string
-    ) => {
-      console.log(
-        "Socket disconnected:",
-        reason
-      );
-    };
+  // Track the latest store IDs without repeatedly registering listeners.
+  const storeIdsRef = useRef<string[]>([]);
 
-    const handleConnectError = (
-      error: Error
-    ) => {
-      console.error(
-        "Socket connection error:",
-        error
-      );
-    };
-
-    socket.on(
-      "connect",
-      handleConnect
-    );
-
-    socket.on(
-      "disconnect",
-      handleDisconnect
-    );
-
-    socket.on(
-      "connect_error",
-      handleConnectError
-    );
-
-    return () => {
-      socket.off(
-        "connect",
-        handleConnect
-      );
-
-      socket.off(
-        "disconnect",
-        handleDisconnect
-      );
-
-      socket.off(
-        "connect_error",
-        handleConnectError
-      );
-    };
-  }, []);
-
-  
   useEffect(() => {
-    const storeIds = Object.keys(
-      storeById
-    );
+    storeIdsRef.current = Object.keys(storeById);
+  }, [storeById]);
 
-    if (!storeIds.length) {
-      return;
-    }
+  // Register socket connection, room and order listeners.
+  useEffect(() => {
+    console.log("Registering Socket.IO listeners");
 
-    const joinRooms = () => {
-      console.log(
-        "Joining store rooms..."
-      );
+    const joinStoreRooms = () => {
+      const storeIds = storeIdsRef.current;
 
-      storeIds.forEach((id) => {
-        console.log(
-          "Joining:",
-          `store:${id}`
-        );
+      console.log("Socket connected:", socket.id);
+      console.log("Joining store rooms:", storeIds);
 
-        socket.emit(
-          "store:join",
-          id
-        );
+      storeIds.forEach((storeId) => {
+        socket.emit("store:join", storeId);
       });
     };
 
-    if (socket.connected) {
-      joinRooms();
-    }
-
-    socket.on(
-      "connect",
-      joinRooms
-    );
-
-    return () => {
-      socket.off(
-        "connect",
-        joinRooms
-      );
+    const handleConnect = () => {
+      joinStoreRooms();
     };
-  }, [storeById]);
 
-  // =========================================================
-  // SOCKET ORDER NOTIFICATIONS
-  // =========================================================
+    const handleDisconnect = (reason: string) => {
+      console.log("Socket disconnected:", reason);
+    };
 
-  useEffect(() => {
-    console.log(
-      "Registering order notification listeners"
-    );
+    const handleConnectError = (error: Error) => {
+      console.error("Socket connection error:", error);
+    };
 
-    // -----------------------------------------
-    // NEW ORDER
-    // -----------------------------------------
+    const handleOrderCreated = (order: Order) => {
+      console.log("NEW ORDER RECEIVED:", order);
 
-    const handleOrderCreated = (
-      order: Order
-    ) => {
-      console.log(
-        "NEW ORDER EVENT RECEIVED:",
-        order
+      toast.success("New order received!", {
+        duration: 4000,
+        position: "top-right",
+      });
+
+      setNotice(`New order received: ${order.id}`);
+
+      void loadOrdersRef.current();
+    };
+
+    const handleStatusUpdated = (order: Order) => {
+      console.log("ORDER STATUS UPDATED:", order);
+
+      if (!order?.id || !order?.status) {
+        console.error("Invalid order status event:", order);
+        return;
+      }
+
+      setOrders((prevOrders) =>
+        prevOrders.map((existingOrder) =>
+          existingOrder.id === order.id
+            ? { ...existingOrder, ...order }
+            : existingOrder
+        )
+      );
+
+      setNotice(
+        `Order ${order.id} status changed to ${order.status}`
       );
 
       toast.success(
-        "New order received!",
+        `Order status updated to ${order.status}`,
         {
           duration: 4000,
           position: "top-right",
         }
       );
-
-      setNotice(
-        `New order received: ${order.id}`
-      );
-
-      // Reload orders
-      void loadOrders();
     };
 
-    // -----------------------------------------
-    // STATUS UPDATED
-    // -----------------------------------------
+    socket.on("connect", handleConnect);
+    socket.on("disconnect", handleDisconnect);
+    socket.on("connect_error", handleConnectError);
+    socket.on("order:created", handleOrderCreated);
+    socket.on("order:statusUpdated", handleStatusUpdated);
 
-    const handleStatusUpdated = (
-      order: Order
-    ) => {
-      console.log(
-        "ORDER STATUS EVENT RECEIVED:",
-        order
+    // Join rooms immediately if the socket is already connected.
+    if (socket.connected) {
+      joinStoreRooms();
+    }
+
+    return () => {
+      socket.off("connect", handleConnect);
+      socket.off("disconnect", handleDisconnect);
+      socket.off("connect_error", handleConnectError);
+      socket.off("order:created", handleOrderCreated);
+      socket.off("order:statusUpdated", handleStatusUpdated);
+
+      console.log("Socket.IO listeners cleaned up");
+    };
+  }, []);
+
+
+  useEffect(() => {
+    loadOrdersRef.current = loadOrders;
+  }, [loadOrders]);
+
+  // Register socket listeners once
+
+  // Keep the socket listeners registered once.
+  useEffect(() => {
+    console.log("Registering order notification listeners");
+
+    // New order notification
+    const handleOrderCreated = (order: Order) => {
+      console.log("NEW ORDER RECEIVED:", order);
+
+      toast.success("New order received!", {
+        duration: 4000,
+        position: "top-right",
+      });
+
+      setNotice(`New order received: ${order.id}`);
+
+      // Refresh the list to include the new order.
+      void loadOrdersRef.current();
+    };
+
+    // Order status notification
+    const handleStatusUpdated = (order: Order) => {
+      console.log("ORDER STATUS UPDATED:", order);
+
+      // Update the existing order without another API request.
+      setOrders((prevOrders) =>
+        prevOrders.map((existingOrder) =>
+          existingOrder.id === order.id
+            ? { ...existingOrder, ...order }
+            : existingOrder
+        )
       );
 
       toast.success(
@@ -346,38 +338,18 @@ export default function OrdersPage() {
       setNotice(
         `Order ${order.id} status changed to ${order.status}`
       );
-
-      // Reload orders
-      void loadOrders();
     };
 
-    socket.on(
-      "order:created",
-      handleOrderCreated
-    );
-
-    socket.on(
-      "order:statusUpdated",
-      handleStatusUpdated
-    );
+    socket.on("order:created", handleOrderCreated);
+    socket.on("order:statusUpdated", handleStatusUpdated);
 
     return () => {
-      // console.log(
-      //   "Removing order notification listeners"
-      // );
+      socket.off("order:created", handleOrderCreated);
+      socket.off("order:statusUpdated", handleStatusUpdated);
 
-      socket.off(
-        "order:created",
-        handleOrderCreated
-      );
-
-      socket.off(
-        "order:statusUpdated",
-        handleStatusUpdated
-      );
+      console.log("Order notification listeners removed");
     };
-  }, [loadOrders]);
-
+  }, []);
   // =========================================================
   // SEARCH
   // =========================================================
@@ -422,44 +394,72 @@ export default function OrdersPage() {
   // UPDATE STATUS
   // =========================================================
 
+
   async function updateStatus(
     orderId: string,
     status: OrderStatus
   ) {
-    setUpdatingId(orderId);
+    const previousOrder = orders.find(
+      (order) => order.id === orderId
+    );
 
+    if (!previousOrder || previousOrder.status === status) {
+      return;
+    }
+
+    setUpdatingId(orderId);
     setError("");
     setNotice("");
 
     try {
-      
-
-      await api.patch(
+      const response = await api.patch(
         `/orders/${orderId}/status`,
-        {
-          status,
-        }
+        { status }
       );
 
-      // console.log(
-      //   "Order status API successful"
-      // );
+      const updatedOrder: Order = response.data.data;
+
+      if (!updatedOrder?.id || !updatedOrder?.status) {
+        throw new Error("Invalid order response from server");
+      }
+
+      setOrders((prevOrders) =>
+        prevOrders.map((order) =>
+          order.id === orderId
+            ? { ...order, ...updatedOrder }
+            : order
+        )
+      );
 
       setNotice(
-        "Order status updated successfully."
+        `Order ${orderId} updated to ${updatedOrder.status}`
       );
 
-      await loadOrders();
-    } catch (err: any) {
-      console.error(
-        "❌ Update status error:",
-        err
+      toast.success("Order status updated successfully!");
+    } catch (err: unknown) {
+      console.error("Update status error:", err);
+
+      const message =
+        (err as {
+          response?: { data?: { message?: string } };
+          message?: string;
+        })?.response?.data?.message ??
+        (err as { message?: string })?.message ??
+        "Failed to update order status.";
+
+      setError(message);
+
+      // Restore the previous status in case of an optimistic update
+      // or another local change.
+      setOrders((prevOrders) =>
+        prevOrders.map((order) =>
+          order.id === orderId
+            ? { ...order, status: previousOrder.status }
+            : order
+        )
       );
 
-      setError(
-        err?.response?.data?.message ||
-        "Failed to update order status."
-      );
+      toast.error(message);
     } finally {
       setUpdatingId("");
     }
